@@ -1,0 +1,126 @@
+\documentclass{article}
+\usepackage{iclr2027_conference,times}
+\input{math_commands.tex}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{amsmath,amssymb}
+
+
+\title{How Many Samples Does LIME Need? Replicating a Faithfulness Experiment from ``Why Should I Trust You?''}
+
+\author{Aryan Bhatia \\
+UCSC ACM Research Lab \\
+University of California, Santa Cruz \\
+\texttt{aryan18bhatia@gmail.com}}
+
+\iclrfinalcopy
+
+\begin{document}
+\maketitle
+\lhead{Draft for the UCSC ACM Research Lab, Fall 2026}
+
+\begin{abstract}
+A good score on a held-out set can hide a model that is right for the wrong reasons. LIME \citep{ribeiro2016lime} explains a single prediction of any classifier by fitting a simple model to the classifier's behavior on perturbed copies of the input. We wrote LIME from scratch and reran the paper's faithfulness experiment, which counts how many of the words a model really uses are found by an explanation. On the 20 Newsgroups Atheism versus Christianity task, LIME finds 100\% of the true words for both a sparse logistic regression and a depth-10 decision tree, ahead of a Greedy baseline (79.4\% and 88.0\%) and a Random baseline (7.0\% and 9.0\%). The ordering matches the paper, but our baselines are far from the paper's. We then looked at a question the paper leaves for future work, how many perturbed samples LIME needs, by varying the sample count from 50 to 5,000. LIME's recall reaches 100\% by 1,000 samples for both models and passes Greedy from 100 samples for the logistic regression and from 50 for the tree. Longer posts needed more samples for the logistic regression, and the tree was easier than we expected.
+\end{abstract}
+
+\section{Introduction}
+High test accuracy does not mean a model can be trusted. Test sets often share the quirks of the training set, so a classifier can do well by leaning on features that will not hold up once it is deployed. \citet{ribeiro2016lime} introduced LIME to show which parts of an input drive one prediction, and used it to catch classifiers that were accurate for the wrong reasons. \citet{lipton2016mythos} points out that interpretability is not one clear property and that an explanation can look convincing without matching what the model actually does. So it makes sense to check explanation methods on models whose reasoning we already know.
+
+Section 5.2 of the LIME paper does this. The authors train models that only use a few features, so they know which features matter for each prediction, and then count how many of those features an explanation finds. They report that LIME finds more than 90\% of them on product reviews.
+
+In this project we did three things. We wrote LIME from scratch for text. We reran the faithfulness experiment on the 20 Newsgroups Atheism versus Christianity task, compared our numbers with the paper's, and tried to explain the differences. We also ran an extension on a question the paper leaves open, which is how LIME's recall changes with the number of perturbed samples.
+
+\section{Background and implementation}
+Given a classifier $f$ and an input $x$, LIME explains $f(x)$ by finding an interpretable model $g$ that is faithful to $f$ near $x$. It solves
+\begin{equation}
+\xi(x) = \operatorname*{arg\,min}_{g \in G} \; \mathcal{L}(f, g, \pi_x) + \Omega(g), \qquad
+\mathcal{L}(f, g, \pi_x) = \sum_{z} \pi_x(z)\,\big(f(z) - g(z')\big)^2 ,
+\end{equation}
+where $z$ is a perturbed copy of $x$, $z'$ is its interpretable representation, $\pi_x(z) = \exp(-D(x,z)^2/\sigma^2)$ weights copies by their closeness to $x$, and $\Omega(g)$ penalizes the complexity of $g$. For text, the interpretable representation is a binary vector that marks which distinct words of the post are present, and $g$ is a sparse linear model. The words with the largest weights are the explanation.
+
+Our implementation follows this. For a post with $d$ distinct words, we draw $N$ perturbed copies by keeping each word independently with probability $1/2$ and always including the original post. We query the classifier on every copy, weight each copy with $\sigma = 0.25$ on cosine distance (equivalent to the paper's $\sigma = 25$ on distance scaled by 100), fit a weighted ridge regression, and return the $K = 10$ words with the largest absolute weights. We differ from the paper in two ways. We take the top $K$ words from one ridge fit instead of using K-LASSO, and only words in the classifier's vocabulary count as features, since other words cannot change its output. We also query the classifier directly on sparse word-presence matrices. This gives the same answer for bag-of-words models and keeps thousands of samples per post fast.
+
+\section{Replicating the faithfulness experiment}
+\subsection{Setup}
+\textbf{Data.} We use the two-class 20 Newsgroups subset \citep{lang1995newsweeder} (\texttt{alt.atheism} versus \texttt{soc.religion.christian}) from scikit-learn \citep{pedregosa2011sklearn}, with 1,079 training and 717 test posts. We keep the email headers, as the original paper did. The paper's faithfulness experiment used Amazon Books and DVDs reviews, so we changed the dataset.
+
+\textbf{Models.} Following the paper, we train two classifiers on binary bag-of-words features. The first is a logistic regression with an L1 penalty, using the largest regularization strength that leaves at most 10 nonzero weights in total. It ends up using 8 words (\texttt{article, christ, christians, god, host, nntp, rutgers, who}) and reaches 82.4\% test accuracy. The second is a decision tree of depth 10, which reaches 92.3\%. For a given post, the true words are the words the model really uses. For the logistic regression these are its nonzero-weight words that appear in the post. For the tree they are the words tested along the post's decision path that appear in the post. We skip posts with no true words.
+
+\textbf{Explainers.} We compare LIME ($N = 5{,}000$) with two baselines from the paper. Random picks 10 words uniformly. Greedy removes, one at a time, the word whose removal most lowers the probability of the predicted class, until the prediction flips or 10 words are removed. We omit the paper's Parzen baseline \citep{baehrens2010explain}. For each of the first 100 qualifying test posts per model, we ask each explainer for 10 words and compute recall, the fraction of true words found. We report the mean.
+
+\subsection{Results}
+Table~\ref{tab:recall} compares our recall with the paper's Figures 6 and 7 (values read from the figure labels). The ordering is the same in every column. LIME is highest, Greedy is in the middle and Random is lowest. LIME finds every true word in our setup, a bit above the paper's 90.2\% to 97.8\%. The baselines are further off. Our Random is lower (7.0\% and 9.0\% versus 17.4\% to 20.6\%), and our Greedy is higher, especially on the tree (88.0\% versus 37.0\% to 47.6\%).
+
+\begin{table}[t]
+\caption{Recall of truly important words (\%), top 10 words per explanation. Paper values are read from its Figures 6 and 7. We did not implement Parzen.}
+\label{tab:recall}
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Sparse LR} & \multicolumn{3}{c}{Decision tree} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+Explainer & Ours & Books & DVDs & Ours & Books & DVDs \\
+\midrule
+Random & 7.0 & 17.4 & 19.2 & 9.0 & 20.6 & 17.4 \\
+Parzen & -- & 72.8 & 80.6 & -- & 78.9 & 80.6 \\
+Greedy & 79.4 & 64.3 & 63.4 & 88.0 & 37.0 & 47.6 \\
+LIME & \textbf{100.0} & 92.1 & 90.2 & \textbf{100.0} & 97.0 & 97.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The words the sparse model picked are worth a look. Four of its eight words (\texttt{article, host, nntp, rutgers}) mostly show up in message headers and quoting lines, not in what the author wrote about religion, and LIME found them every time. In an earlier test with a random forest of 500 trees (90.9\% test accuracy), 9 of 20 explained posts (45\%) had a word from the email header among LIME's top six words. So a model can get a good score on this dataset partly by reading metadata.
+
+\subsection{Why our numbers differ from the paper's}
+Here are the likely reasons. We think the first two matter most.
+
+\textbf{Long posts with headers.} In the 60 posts used for the extension, a post has on average 194 distinct words for the logistic regression and 166 for the tree. A random pick of 10 words finds each true word with probability $10/d$, about 5\% at 194 words, so long posts give Random a low recall. We did not measure the Books and DVDs reviews, so we cannot say how much longer our posts are than the paper's.
+
+\textbf{Few true words per post.} The paper allows up to 10 true words per instance. In our 60 extension posts there are on average 2.6 true words for the logistic regression and 1.0 for the tree. With so few targets, Greedy's first removals can hit them easily and LIME's samples can isolate them, which could explain our higher Greedy and LIME's 100\%. We did not measure the paper's models, so we cannot say how many true words they had per instance.
+
+\textbf{Trees.} The paper notes that Greedy struggles on trees because changing one word often does not change the prediction. In our trees a post has about one true word, so removing it can change the prediction right away. We did not test this.
+
+\textbf{Settings.} We use 5,000 samples where the paper used 15,000, a ridge fit with top-weight selection instead of K-LASSO, our own model hyperparameters, one random seed for this experiment, and no Parzen baseline.
+
+\section{Extension on the number of samples}
+The paper sets $N = 15{,}000$ for its simulated experiments and lists ``the appropriate number of samples'' as future work. Our main experiment used 5,000, so we did not know how much the sample count matters.
+
+\textbf{Hypothesis.} LIME fits one weight per distinct word in a post. With few samples there are fewer samples than words, so the fit cannot tell the true words from noise. We expected recall to be low at $N = 50$, rise with $N$, and level off around 1,000 to 2,500. We also expected longer posts to need more samples, and the decision tree to need more than the logistic regression, because a tree depends on combinations of words that a linear explanation handles less well.
+
+\textbf{Method.} We reuse the replication setup and change only $N \in \{50, 100, 250, 500, 1000, 2500, 5000\}$. We explain the same 60 posts per model at every $N$, repeat each explanation with 3 random seeds, and keep Random and Greedy as reference lines, since they do not depend on $N$. We also split the posts into the shortest, middle and longest third by number of distinct words.
+
+\textbf{Results.} Table~\ref{tab:samples} shows recall as $N$ grows. For the sparse logistic regression, recall rises from 73.1\% at $N = 50$ to 83.3\% at 100, 97.0\% at 250 and 99.4\% at 500, and is 100\% from 1,000 on. LIME first beats Greedy (79.9\%) at $N = 100$ and first reaches 90\% at $N = 250$. The decision tree is easier. Recall is already 97.8\% at $N = 50$, above Greedy's 88.3\%, and is 100\% from 500 on. The standard deviation across seeds was at most 2.1 points and zero from $N = 500$ on.
+
+\begin{table}[t]
+\caption{LIME recall (\%) by number of samples $N$, mean over 3 seeds and 60 posts. Greedy and Random do not depend on $N$. For the logistic regression Greedy is 79.9 and Random is 6.9. For the tree Greedy is 88.3 and Random is 8.6.}
+\label{tab:samples}
+\centering
+\small
+\begin{tabular}{lccccccc}
+\toprule
+$N$ & 50 & 100 & 250 & 500 & 1000 & 2500 & 5000 \\
+\midrule
+Sparse LR & 73.1 & 83.3 & 97.0 & 99.4 & 100.0 & 100.0 & 100.0 \\
+Decision tree & 97.8 & 97.2 & 99.4 & 100.0 & 100.0 & 100.0 & 100.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We also split the posts into thirds by length. For the logistic regression at $N = 50$, recall was 86.5\% for the shortest third (86 distinct words on average) and 66.8\% for the longest (324 words). The shortest third reached 100\% at $N = 250$, while the longest needed $N = 1{,}000$. The middle third (172 words) was nearly as hard as the longest at small $N$, so length is not the only factor. For the tree, every third stayed at 95\% or above for every $N$. Each third holds 20 posts, so differences of a few points are within noise.
+
+\textbf{Discussion.} The hypothesis held for the logistic regression and failed for the tree. For the logistic regression, recall rose with $N$ and was flat by 1,000, LIME passed Greedy by 100 samples, and longer posts needed more samples. For the tree, recall was already near 100\% at $N = 50$, the opposite of what we expected. One possible reason is that each tree post has about one true word, so the explanation only has to find one strong effect. In practice 1,000 samples were enough for full recall on both models. That is a fifth of the 5,000 we used in the replication and under a tenth of the paper's 15,000. Our recall was already at its maximum with 5,000 samples, so using fewer samples than the paper does not explain why our LIME recall is higher.
+
+\section{Limitations}
+This is a small replication. We used one dataset that differs from the paper's, 100 posts per model for the replication and 60 for the extension, a single value of $K = 10$, and two models with few true words per post. Our sparse model relies partly on header and quoting-line tokens, which may make the true words easier to find than usual. We did not implement Parzen, and our largest sample size is 5,000, so we never tried the paper's 15,000 samples. The replication numbers come from one seed, and the extension uses three. The tree has about one true word per post, so the extension cannot show how many samples a model with many interacting words would need. All explanations come from bag-of-words models, so the results do not tell us anything about neural networks or images.
+
+\section{Conclusion}
+We wrote LIME from scratch and got the same ordering as the paper's faithfulness experiment. LIME beat Greedy, which beat Random, for both the sparse logistic regression and the decision tree. LIME found every true word in our setup, while our baselines were different from the paper's, probably because our posts were longer and had few true words. Changing the sample count showed that 1,000 samples were enough for full recall on both models, and longer posts needed more samples for the logistic regression. Next steps would be running on the paper's Books and DVDs data, adding the Parzen baseline, and testing models with many more true words per prediction.
+
+\bibliography{refs}
+\bibliographystyle{iclr2027_conference}
+
+\end{document}
